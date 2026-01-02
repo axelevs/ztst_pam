@@ -1,0 +1,90 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pam-postgres
+    environment:
+      POSTGRES_USER: pam_user
+      POSTGRES_PASSWORD: pam_pass
+      POSTGRES_DB: pam_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - pam-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pam_user -d pam_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: pam-redis
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - pam-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: pam-backend
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://pam_user:pam_pass@postgres:5432/pam_db
+      - REDIS_URL=redis://redis:6379/0
+      - APP_ENV=development
+    volumes:
+      - ../backend:/app
+      - recordings:/var/pam/recordings
+    ports:
+      - "8000:8000"    # FastAPI
+      - "2222:2222"    # SSH proxy
+      - "13389:3389"   # RDP proxy (using 13389 to avoid conflict with host RDP)
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - pam-network
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: pam-frontend
+    volumes:
+      - ../frontend:/app
+      - /app/node_modules
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    depends_on:
+      - backend
+    networks:
+      - pam-network
+    command: npm run dev
+
+volumes:
+  postgres_data:
+  redis_data:
+  recordings:
+
+networks:
+  pam-network:
+    driver: bridge
